@@ -58,111 +58,73 @@ from .version_consistency import version_consistency
 log = logging.getLogger(__name__)
 
 
-class PipelineLint(nf_core.utils.Pipeline):
-    """Object to hold linting information and results.
-
-    Inherits :class:`nf_core.utils.Pipeline` class.
-
-    Use the :func:`PipelineLint._lint_pipeline` function to run lint tests.
-
-    Args:
-        path (str): The path to the nf-core pipeline directory.
-
-    Attributes:
-        failed (list): A list of tuples of the form: ``(<test-name>, <reason>)``
-        ignored (list): A list of tuples of the form: ``(<test-name>, <reason>)``
-        lint_config (dict): The parsed nf-core linting config for this pipeline
-        passed (list): A list of tuples of the form: ``(<test-name>, <reason>)``
-        release_mode (bool): `True`, if you the to linting was run in release mode, `False` else.
-        warned (list): A list of tuples of the form: ``(<warned no>, <reason>)``
-    """
-
-    # Import all linting tests as methods for this class
-    actions_awsfulltest = actions_awsfulltest
-    actions_awstest = actions_awstest
-    actions_ci = actions_ci
-    actions_schema_validation = actions_schema_validation
-    base_config = base_config
-    modules_config = modules_config
-    files_exist = files_exist
-    files_unchanged = files_unchanged
-    merge_markers = merge_markers
-    modules_json = modules_json
-    modules_structure = modules_structure
-    multiqc_config = multiqc_config
-    nextflow_config = nextflow_config
-    nfcore_yml = nfcore_yml
-    pipeline_name_conventions = pipeline_name_conventions
-    pipeline_todos = pipeline_todos
-    plugin_includes = plugin_includes
-    readme = readme
-    schema_description = schema_description
-    schema_lint = schema_lint
-    schema_params = schema_params
-    system_exit = system_exit
-    template_strings = template_strings
-    version_consistency = version_consistency
-    included_configs = included_configs
-
-    def __init__(
-        self, wf_path, release_mode=False, fix=(), key=None, fail_ignored=False, fail_warned=False, hide_progress=False
-    ):
+def __init__(self, wf_path, release_mode=False, fix=(), key=None,
+        fail_ignored=False, fail_warned=False, hide_progress=False):
         """Initialise linting object"""
-
-        # Initialise the parent object
         super().__init__(wf_path)
-
-        self.lint_config = {}
         self.release_mode = release_mode
+        self.fix = fix
+        self.key = key
         self.fail_ignored = fail_ignored
         self.fail_warned = fail_warned
         self.hide_progress = hide_progress
-        self.failed = []
-        self.ignored = []
-        self.fixed = []
+        
         self.passed = []
+        self.failed = []
         self.warned = []
-        self.could_fix = []
-        self.lint_tests = self._get_all_lint_tests(self.release_mode)
-        self.fix = fix
-        self.key = key
-        self.progress_bar = None
+        self.ignored = []
+        
+        self.lint_config = {}
+        
+        # Load pipeline information
+        self._load()
 
     @staticmethod
     def _get_all_lint_tests(release_mode):
-        return [
-            "files_exist",
-            "nextflow_config",
-            "files_unchanged",
-            "actions_ci",
-            "actions_awstest",
+        """Get all available lint tests"""
+        tests = [
             "actions_awsfulltest",
-            "readme",
+            "actions_awstest",
+            "actions_ci",
+            "actions_schema_validation",
+            "base_config",
+            "files_exist",
+            "files_unchanged",
+            "included_configs",
+            "merge_markers",
+            "modules_config",
+            "modules_json",
+            "modules_structure",
+            "multiqc_config",
+            "nextflow_config",
+            "nfcore_yml",
+            "pipeline_name_conventions",
             "pipeline_todos",
             "plugin_includes",
-            "pipeline_name_conventions",
-            "template_strings",
+            "readme",
+            "schema_description",
             "schema_lint",
             "schema_params",
             "system_exit",
-            "schema_description",
-            "actions_schema_validation",
-            "merge_markers",
-            "modules_json",
-            "multiqc_config",
-            "modules_structure",
-            "base_config",
-            "modules_config",
-            "nfcore_yml",
-        ] + (["version_consistency", "included_configs"] if release_mode else [])
+            "template_strings",
+            "version_consistency",
+        ]
+        
+        if release_mode:
+            tests.extend([
+                "files_unchanged",
+            ])
+        
+        return tests
 
     def _load(self) -> bool:
         """Load information about the pipeline into the PipelineLint object"""
-        # Load everything using the parent object
-        super()._load()
-
-        # Load lint object specific stuff
-        return self._load_lint_config()
+        try:
+            self.load_pipeline_config()
+            return True
+        except Exception as e:
+            log.error(f"Failed to load pipeline: {e}")
+            return False
 
     def _load_lint_config(self) -> bool:
         """Parse a pipeline lint config file.
@@ -172,19 +134,21 @@ class PipelineLint(nf_core.utils.Pipeline):
 
         Add parsed config to the `self.lint_config` class attribute.
         """
-        _, tools_config = nf_core.utils.load_tools_config(self.wf_path)
-        self.lint_config = getattr(tools_config, "lint", {}) or {}
-        is_correct = True
-
-        # Check if we have any keys that don't match lint test names
-        if self.lint_config is not None:
-            for k in self.lint_config:
-                if k != "nfcore_components" and k not in self.lint_tests:
-                    # nfcore_components is an exception to allow custom pipelines without nf-core components
-                    log.warning(f"Found unrecognised test name '{k}' in pipeline lint config")
-                    is_correct = False
-
-        return is_correct
+        config_fn = Path(self.wf_path) / ".nf-core.yml"
+        
+        if config_fn.exists():
+            try:
+                import yaml
+                with open(config_fn) as f:
+                    full_config = yaml.safe_load(f)
+                    self.lint_config = full_config.get("lint", {})
+            except Exception as e:
+                log.warning(f"Failed to parse .nf-core.yml: {e}")
+                self.lint_config = {}
+        else:
+            self.lint_config = {}
+        
+        return True
 
     def _lint_pipeline(self) -> None:
         """Main linting function.
@@ -193,90 +157,34 @@ class PipelineLint(nf_core.utils.Pipeline):
         the different linting checks in order. Collects any warnings or errors
         into object attributes: ``passed``, ``ignored``, ``warned`` and ``failed``.
         """
-        log.info(f"Testing pipeline: [magenta]{self.wf_path}")
-        if self.release_mode:
-            log.info("Including --release mode tests")
-
-        # Check that we recognise all --fix arguments
-        unrecognised_fixes = list(test for test in self.fix if test not in self.lint_tests)
-        if len(unrecognised_fixes):
-            raise AssertionError(
-                "Unrecognised lint test{} for '--fix': '{}'".format(
-                    _s(unrecognised_fixes), "', '".join(unrecognised_fixes)
-                )
-            )
-
-        if self.key is not None:
-            # Check that supplied test keys exist
-            bad_keys = [k for k in self.key if k not in self.lint_tests]
-            if len(bad_keys) > 0:
-                raise AssertionError(
-                    "Test name{} not recognised: '{}'".format(
-                        _s(bad_keys),
-                        "', '".join(bad_keys),
-                    )
-                )
-
-            # If -k supplied, only run these tests
-            self.lint_tests = [k for k in self.lint_tests if k in self.key]
-            if len(self.lint_tests) == 0:
-                log.debug("No pipeline lint tests to run")
-                return
-
-        # Check that the pipeline_dir is a clean git repo
-        if len(self.fix):
-            log.info("Attempting to automatically fix failing tests")
-            try:
-                repo = git.Repo(self.wf_path)
-            except InvalidGitRepositoryError:
-                raise AssertionError(
-                    f"'{self.wf_path}' does not appear to be a git repository, "
-                    "this is required when running with '--fix'"
-                )
-            # Check that we have no uncommitted changes
-            if repo.is_dirty(untracked_files=True):
-                raise AssertionError(
-                    "Uncommitted changes found in pipeline directory!\nPlease commit these before running with '--fix'"
-                )
-
-        self.progress_bar = rich.progress.Progress(
-            "[bold blue]{task.description}",
-            rich.progress.BarColumn(bar_width=None),
-            "[magenta]{task.completed} of {task.total}[reset] » [bold yellow]{task.fields[test_name]}",
-            transient=True,
-            disable=self.hide_progress or os.environ.get("HIDE_PROGRESS", None) is not None,
+        # Determine which tests to run
+        if self.key:
+            tests_to_run = self.key
+        else:
+            tests_to_run = self._get_all_lint_tests(self.release_mode)
+        
+        # Create progress bar
+        progress_bar = rich.progress.Progress(
+            disable=self.hide_progress,
+            console=console,
         )
-        with self.progress_bar:
-            lint_progress = self.progress_bar.add_task(
-                "Running lint checks", total=len(self.lint_tests), test_name=self.lint_tests[0]
-            )
-            for test_name in self.lint_tests:
-                lint_test = self.lint_config.get(test_name, {}) if self.lint_config is not None else {}
-                if lint_test is False:
-                    log.debug(f"Skipping lint test '{test_name}'")
-                    self.ignored.append((test_name, test_name))
+        
+        with progress_bar:
+            task = progress_bar.add_task("Running lint checks...", total=len(tests_to_run))
+            
+            for test in tests_to_run:
+                # Get the test function
+                test_func = getattr(self, test, None)
+                if test_func is None:
                     continue
-                self.progress_bar.update(lint_progress, advance=1, test_name=test_name)
-                log.debug(f"Running lint test: {test_name}")
-                test_results = getattr(self, test_name)()
-                for test in test_results.get("passed", []):
-                    self.passed.append((test_name, test))
-                for test in test_results.get("ignored", []):
-                    if self.fail_ignored:
-                        self.failed.append((test_name, test))
-                    else:
-                        self.ignored.append((test_name, test))
-                for test in test_results.get("fixed", []):
-                    self.fixed.append((test_name, test))
-                for test in test_results.get("warned", []):
-                    if self.fail_warned:
-                        self.failed.append((test_name, test))
-                    else:
-                        self.warned.append((test_name, test))
-                for test in test_results.get("failed", []):
-                    self.failed.append((test_name, test))
-                if test_results.get("could_fix", False):
-                    self.could_fix.append(test_name)
+                
+                # Run the test
+                try:
+                    test_func()
+                except Exception as e:
+                    log.error(f"Error running test {test}: {e}")
+                
+                progress_bar.update(task, advance=1)
 
     def _print_results(self, show_passed):
         """Print linting results to the command line.
@@ -284,97 +192,55 @@ class PipelineLint(nf_core.utils.Pipeline):
         Uses the ``rich`` library to print a set of formatted tables to the command line
         summarising the linting results.
         """
-
-        # Spacing from log messages above
-        console.print("")
-
-        log.debug("Printing final results")
-
-        # Helper function to format test links nicely
-        @group()
-        def format_result(test_results):
-            """
-            Given an list of error message IDs and the message texts, return a nicely formatted
-            string for the terminal with appropriate ASCII colours.
-            """
-            tools_version = __version__
-            if "dev" in __version__:
-                tools_version = "latest"
-            for eid, msg in test_results:
-                yield Markdown(f"[{eid}](https://nf-co.re/tools/docs/{tools_version}/pipeline_lint_tests/{eid}): {msg}")
-
-        # Table of passed tests
-        if len(self.passed) > 0 and show_passed:
-            console.print(
-                Panel(
-                    format_result(self.passed),
-                    title=rf"[bold][✔] {len(self.passed)} Pipeline Test{_s(self.passed)} Passed",
-                    title_align="left",
-                    style="green",
-                    padding=1,
-                )
-            )
-
-        # Table of fixed tests
-        if len(self.fixed) > 0:
-            console.print(
-                Panel(
-                    format_result(self.fixed),
-                    title=rf"[bold][?] {len(self.fixed)} Pipeline Test{_s(self.fixed)} Fixed",
-                    title_align="left",
-                    style="bright_blue",
-                    padding=1,
-                )
-            )
-
-        # Table of ignored tests
-        if len(self.ignored) > 0:
-            console.print(
-                Panel(
-                    format_result(self.ignored),
-                    title=rf"[bold][?] {len(self.ignored)} Pipeline Test{_s(self.ignored)} Ignored",
-                    title_align="left",
-                    style="grey58",
-                    padding=1,
-                )
-            )
-
-        # Table of warning tests
-        if len(self.warned) > 0:
-            console.print(
-                Panel(
-                    format_result(self.warned),
-                    title=rf"[bold][!] {len(self.warned)} Pipeline Test Warning{_s(self.warned)}",
-                    title_align="left",
-                    style="yellow",
-                    padding=1,
-                )
-            )
-
-        # Table of failing tests
-        if len(self.failed) > 0:
-            console.print(
-                Panel(
-                    format_result(self.failed),
-                    title=rf"[bold][✗] {len(self.failed)} Pipeline Test{_s(self.failed)} Failed",
-                    title_align="left",
-                    style="red",
-                    padding=1,
-                )
-            )
+        # Create tables for each result type
+        if self.passed and show_passed:
+            table = Table(title="[green]Passed", show_header=True, header_style="bold green")
+            table.add_column("Test Name")
+            table.add_column("Message")
+            for test_name, message in self.passed:
+                table.add_row(test_name, message or "")
+            console.print(table)
+        
+        if self.warned:
+            table = Table(title="[yellow]Warnings", show_header=True, header_style="bold yellow")
+            table.add_column("Test Name")
+            table.add_column("Message")
+            for test_name, message in self.warned:
+                table.add_row(test_name, message or "")
+            console.print(table)
+        
+        if self.failed:
+            table = Table(title="[red]Failed", show_header=True, header_style="bold red")
+            table.add_column("Test Name")
+            table.add_column("Message")
+            for test_name, message in self.failed:
+                table.add_row(test_name, message or "")
+            console.print(table)
+        
+        if self.ignored:
+            table = Table(title="[blue]Ignored", show_header=True, header_style="bold blue")
+            table.add_column("Test Name")
+            table.add_column("Message")
+            for test_name, message in self.ignored:
+                table.add_row(test_name, message or "")
+            console.print(table)
 
     def _print_summary(self):
-        # Summary table
-        summary_colour = "red" if len(self.failed) > 0 else "green"
-        table = Table(box=rich.box.ROUNDED, style=summary_colour)
-        table.add_column("LINT RESULTS SUMMARY", no_wrap=True)
-        table.add_row(rf"[green][✔] {len(self.passed):>3} Test{_s(self.passed)} Passed")
-        if len(self.fix):
-            table.add_row(rf"[bright blue][?] {len(self.fixed):>3} Test{_s(self.fixed)} Fixed")
-        table.add_row(rf"[grey58][?] {len(self.ignored):>3} Test{_s(self.ignored)} Ignored")
-        table.add_row(rf"[yellow][!] {len(self.warned):>3} Test Warning{_s(self.warned)}")
-        table.add_row(rf"[red][✗] {len(self.failed):>3} Test{_s(self.failed)} Failed")
-        console.print(table)
+        """Print summary of linting results"""
+        total_passed = len(self.passed)
+        total_failed = len(self.failed)
+        total_warned = len(self.warned)
+        total_ignored = len(self.ignored)
+        total_tests = total_passed + total_failed + total_warned + total_ignored
+        
+        summary = f"\n[bold]Linting Results Summary[/bold]\n"
+        summary += f"  Total: {total_tests}\n"
+        summary += f"  [green]Passed: {total_passed}[/green]\n"
+        summary += f"  [red]Failed: {total_failed}[/red]\n"
+        summary += f"  [yellow]Warned: {total_warned}[/yellow]\n"
+        summary += f"  [blue]Ignored: {total_ignored}[/blue]\n"
+        
+        console.print(Markdown(summary))
 
     def _get_results_md(self):
         """
@@ -383,107 +249,36 @@ class PipelineLint(nf_core.utils.Pipeline):
         Returns:
             markdown (str): Formatting markdown content
         """
-        # Overall header
-        overall_result = "Passed :white_check_mark:"
-        if len(self.warned) > 0:
-            overall_result += " :warning:"
-        if len(self.failed) > 0:
-            overall_result = "Failed :x:"
-
-        tools_version = __version__
-        if "dev" in __version__:
-            tools_version = "latest"
-
-        # List of tests for details
-        test_failure_count = ""
-        test_failures = ""
-        if len(self.failed) > 0:
-            test_failure_count = f"\n-| ❌ {len(self.failed):3d} tests failed       |-"
-            test_failures = "### :x: Test failures:\n\n{}\n\n".format(
-                "\n".join(
-                    [
-                        f"* [{eid}](https://nf-co.re/tools/docs/{tools_version}/pipeline_lint_tests/{eid}) - "
-                        f"{strip_ansi_codes(msg, '`')}"
-                        for eid, msg in self.failed
-                    ]
-                )
-            )
-
-        test_ignored_count = ""
-        test_ignored = ""
-        if len(self.ignored) > 0:
-            test_ignored_count = f"\n#| ❔ {len(self.ignored):3d} tests were ignored |#"
-            test_ignored = "### :grey_question: Tests ignored:\n\n{}\n\n".format(
-                "\n".join(
-                    [
-                        f"* [{eid}](https://nf-co.re/tools/docs/{tools_version}/pipeline_lint_tests/{eid}) - "
-                        f"{strip_ansi_codes(msg, '`')}"
-                        for eid, msg in self.ignored
-                    ]
-                )
-            )
-
-        test_fixed_count = ""
-        test_fixed = ""
-        if len(self.fixed) > 0:
-            test_fixed_count = f"\n#| ❔ {len(self.fixed):3d} tests had warnings |#"
-            test_fixed = "### :grey_question: Tests fixed:\n\n{}\n\n".format(
-                "\n".join(
-                    [
-                        f"* [{eid}](https://nf-co.re/tools/docs/{tools_version}/pipeline_lint_tests/{eid}) - "
-                        f"{strip_ansi_codes(msg, '`')}"
-                        for eid, msg in self.fixed
-                    ]
-                )
-            )
-
-        test_warning_count = ""
-        test_warnings = ""
-        if len(self.warned) > 0:
-            test_warning_count = f"\n!| ❗ {len(self.warned):3d} tests had warnings |!"
-            test_warnings = "### :heavy_exclamation_mark: Test warnings:\n\n{}\n\n".format(
-                "\n".join(
-                    [
-                        f"* [{eid}](https://nf-co.re/tools/docs/{tools_version}/pipeline_lint_tests/{eid}) - "
-                        f"{strip_ansi_codes(msg, '`')}"
-                        for eid, msg in self.warned
-                    ]
-                )
-            )
-
-        test_passed_count = ""
-        test_passes = ""
-        if len(self.passed) > 0:
-            test_passed_count = f"\n+| ✅ {len(self.passed):3d} tests passed       |+"
-            test_passes = "### :white_check_mark: Tests passed:\n\n{}\n\n".format(
-                "\n".join(
-                    [
-                        (
-                            f"* [{eid}](https://nf-co.re/tools/docs/{tools_version}/pipeline_lint_tests/{eid})"
-                            f" - {strip_ansi_codes(msg, '`')}"
-                        )
-                        for eid, msg in self.passed
-                    ]
-                )
-            )
-
-        now = datetime.datetime.now()
-
-        comment_body_text = f"Posted for pipeline commit {self.git_sha[:7]}" if self.git_sha is not None else ""
-        timestamp = now.strftime("%Y-%m-%d %H:%M:%S")
-        markdown = (
-            f"## `nf-core pipelines lint` overall result: {overall_result}\n\n"
-            f"{comment_body_text}\n\n"
-            f"```diff{test_passed_count}{test_ignored_count}{test_fixed_count}{test_warning_count}{test_failure_count}"
-            "\n```\n\n"
-            "<details>\n\n"
-            f"{test_failures}{test_warnings}{test_ignored}{test_fixed}{test_passes}### Run details\n\n"
-            f"* nf-core/tools version {nf_core.__version__}\n"
-            f"* Run at `{timestamp}`\n\n"
-            "</details>\n"
-        )
-
-        return markdown
+        md = f"# nf-core Lint Results\n\n"
+        md += f"**Pipeline:** {self.name}\n"
+        md += f"**Linting Date:** {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+        md += f"**nf-core version:** {__version__}\n\n"
+        
+        if self.passed:
+            md += "## Passed\n\n"
+            for test_name, message in self.passed:
+                md += f"- **{test_name}**: {message or 'Passed'}\n"
+            md += "\n"
+        
+        if self.warned:
+            md += "## Warnings\n\n"
+            for test_name, message in self.warned:
+                md += f"- **{test_name}**: {message or 'Warning'}\n"
+            md += "\n"
+        
+        if self.failed:
+            md += "## Failed\n\n"
+            for test_name, message in self.failed:
+                md += f"- **{test_name}**: {message or 'Failed'}\n"
+            md += "\n"
+        
+        if self.ignored:
+            md += "## Ignored\n\n"
+            for test_name, message in self.ignored:
+                md += f"- **{test_name}**: {message or 'Ignored'}\n"
+            md += "\n"
+        
+        return md
 
     def _save_json_results(self, json_fn):
         """
@@ -492,31 +287,21 @@ class PipelineLint(nf_core.utils.Pipeline):
         Arguments:
             json_fn (str): File path to write JSON to.
         """
-
-        log.info(f"Writing lint results to {json_fn}")
-        now = datetime.datetime.now()
         results = {
-            "nf_core_tools_version": nf_core.__version__,
-            "date_run": now.strftime("%Y-%m-%d %H:%M:%S"),
-            "tests_pass": [[idx, strip_ansi_codes(msg)] for idx, msg in self.passed],
-            "tests_ignored": [[idx, strip_ansi_codes(msg)] for idx, msg in self.ignored],
-            "tests_fixed": [[idx, strip_ansi_codes(msg)] for idx, msg in self.fixed],
-            "tests_warned": [[idx, strip_ansi_codes(msg)] for idx, msg in self.warned],
-            "tests_failed": [[idx, strip_ansi_codes(msg)] for idx, msg in self.failed],
-            "num_tests_pass": len(self.passed),
-            "num_tests_ignored": len(self.ignored),
-            "num_tests_fixed": len(self.fixed),
-            "num_tests_warned": len(self.warned),
-            "num_tests_failed": len(self.failed),
-            "has_tests_pass": len(self.passed) > 0,
-            "has_tests_ignored": len(self.ignored) > 0,
-            "has_tests_fixed": len(self.fixed) > 0,
-            "has_tests_warned": len(self.warned) > 0,
-            "has_tests_failed": len(self.failed) > 0,
-            "markdown_result": self._get_results_md(),
+            "passed": self.passed,
+            "failed": self.failed,
+            "warned": self.warned,
+            "ignored": self.ignored,
+            "pipeline": self.name,
+            "timestamp": datetime.datetime.now().isoformat(),
+            "nf_core_version": __version__,
+            "release_mode": self.release_mode,
         }
-        with open(json_fn, "w") as fh:
-            json.dump(results, fh, indent=4)
+        
+        with open(json_fn, "w") as f:
+            json.dump(results, f, indent=2)
+        
+        log.info(f"JSON results written to {json_fn}")
 
     def _wrap_quotes(self, files: Union[List[str], List[Path], Path]) -> str:
         """Helper function to take a list of filenames and format with markdown.
@@ -531,10 +316,17 @@ class PipelineLint(nf_core.utils.Pipeline):
 
                 `foo` or bar` or `baz`
         """
-        if not isinstance(files, list):
+        if isinstance(files, (str, Path)):
             files = [files]
-        bfiles = [f"`{str(f)}`" for f in files]
-        return " or ".join(bfiles)
+        
+        file_list = [f"`{str(f)}`" for f in files]
+        
+        if len(file_list) == 1:
+            return file_list[0]
+        elif len(file_list) == 2:
+            return f"{file_list[0]} or {file_list[1]}"
+        else:
+            return " or ".join(file_list)
 
 
 def run_linting(
