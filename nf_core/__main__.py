@@ -1118,37 +1118,13 @@ def command_modules_remove(ctx, directory, tool):
     default=False,
     help="Migrate a module with pytest tests to nf-test",
 )
-def command_modules_create(
-    ctx,
-    tool,
-    directory,
-    author,
-    label,
-    meta,
-    no_meta,
-    force,
-    conda_name,
-    conda_package_version,
-    empty_template,
-    migrate_pytest,
-):
+def command_modules_create(ctx, tool, directory, author, label, meta,
+    no_meta, force, conda_name, conda_package_version, empty_template,
+    migrate_pytest):
     """
     Create a new DSL2 module from the nf-core template.
     """
-    modules_create(
-        ctx,
-        tool,
-        directory,
-        author,
-        label,
-        meta,
-        no_meta,
-        force,
-        conda_name,
-        conda_package_version,
-        empty_template,
-        migrate_pytest,
-    )
+    modules_create(ctx, tool, directory, author, label, meta, no_meta, force, conda_name, conda_package_version, empty_template, migrate_pytest)
 
 
 # nf-core modules test
